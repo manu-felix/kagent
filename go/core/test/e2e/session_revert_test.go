@@ -24,6 +24,7 @@ import (
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	"github.com/kagent-dev/kagent/go/core/internal/substrate"
+	"github.com/kagent-dev/kagent/go/core/test/e2efixture"
 )
 
 func TestSessionRevertCrashedRuntime(t *testing.T) {
@@ -31,7 +32,7 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 	forEachHarness(t, func(t *testing.T, harness testHarness) {
 		cfg, err := mockllm.LoadConfigFromFile("mocks/invoke_agent.json", interactionMocks)
 		require.NoError(t, err)
-		upstream, err := url.Parse(startMockLLMConfig(t, cfg))
+		upstream, err := url.Parse(e2efixture.StartMockLLM(t, cfg))
 		require.NoError(t, err)
 		proxy := httputil.NewSingleHostReverseProxy(upstream)
 		// Only an interaction runs a Session's Actor; quiescence suspends it once
@@ -56,7 +57,7 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 		require.NoError(t, err)
 		gate.Start()
 		t.Cleanup(gate.Close)
-		fixture := newInteractionFixture(t, harness, target, reachableModelURL(t, gate.URL))
+		fixture := newInteractionFixture(t, harness, target, e2efixture.ReachableModelURL(t, gate.URL))
 		defer func() {
 			close(release)
 			gate.CloseClientConnections()
@@ -71,18 +72,18 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 		require.NoError(t, err)
 		namespace, name := session.GetSession().GetAgent().GetRef().GetNamespace(), substrate.ActorName(fixture.sessionID)
 		blockNext.Store(true)
-		_, turn := newMessageRequest(t, "What is 2+2?")
+		_, turn := e2efixture.NewMessageRequest(t, "What is 2+2?")
 		turn.Tenant, turn.Message.ContextId = fixture.tenant, fixture.sessionID
 		turnCtx, stopTurn := context.WithCancel(fixture.ctx)
 		defer stopTurn()
 		sendDone := make(chan error, 1)
-		go func() { _, err := sendMessageWithRetry(turnCtx, fixture.client, turn); sendDone <- err }()
+		go func() { _, err := e2efixture.SendMessageWithRetry(turnCtx, fixture.client, turn); sendDone <- err }()
 		select {
 		case <-blocked:
 		case <-time.After(time.Minute):
 			t.Fatal("second turn never reached the blocking model")
 		}
-		running, err := findSubstrateActor(fixture.ctx, fixture.system, namespace, name)
+		running, err := e2efixture.FindSubstrateActor(fixture.ctx, fixture.system, namespace, name)
 		require.NoError(t, err)
 		require.NotNil(t, running)
 		require.Equal(t, ateapipb.ActorState_ACTOR_STATE_RUNNING, running.GetStatus().GetState())
@@ -112,7 +113,7 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 				break
 			}
 		}
-		kube := interactionKubeClient(t)
+		kube := e2efixture.KubeClient(t)
 		pod := &corev1.Pod{}
 		require.NoError(t, kube.Get(fixture.ctx, ctrlclient.ObjectKey{
 			Namespace: assignment.GetWorkerNamespace(), Name: assignment.GetWorkerPod(),
@@ -122,7 +123,7 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 			GracePeriodSeconds: new(int64(0)), Preconditions: &metav1.Preconditions{UID: &pod.UID},
 		}))
 		err = wait.PollUntilContextTimeout(fixture.ctx, 100*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
-			actor, err := findSubstrateActor(ctx, fixture.system, namespace, name)
+			actor, err := e2efixture.FindSubstrateActor(ctx, fixture.system, namespace, name)
 			return actor.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_CRASHED, err
 		})
 		require.NoError(t, err)
@@ -133,7 +134,7 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 		retried, err := fixture.sessions.RevertSession(fixture.ctx, request)
 		require.NoError(t, err)
 		require.Equal(t, apiv1.RuntimeState_RUNTIME_STATE_READY, retried.Session.State)
-		recovered, err := findSubstrateActor(fixture.ctx, fixture.system, namespace, name)
+		recovered, err := e2efixture.FindSubstrateActor(fixture.ctx, fixture.system, namespace, name)
 		require.NoError(t, err)
 		require.Equal(t, running.GetMetadata().GetUid(), recovered.GetMetadata().GetUid())
 		require.Equal(t, ateapipb.ActorState_ACTOR_STATE_SUSPENDED, recovered.GetStatus().GetState())
@@ -149,6 +150,6 @@ func TestSessionRevertCrashedRuntime(t *testing.T) {
 		}
 		_, _, next := fixture.send(t, "What is 2+2?")
 		require.Equal(t, a2a.TaskStateCompleted, next.Status.State)
-		require.Contains(t, taskText(next), "4")
+		require.Contains(t, e2efixture.TaskText(next), "4")
 	})
 }
